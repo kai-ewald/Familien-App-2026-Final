@@ -133,7 +133,30 @@ function cleanPhotoRecipe(r){
  return r;
 }
 function suspiciousIngredients(txt){return txt.split(/\r?\n/).filter(x=>/%|^\s*Z\s*(?:EL|TL)\b|^\s*\d+\s*\}|^\s*\d+\s*$/i.test(x));}
-function applyImport(raw,photo=false){const r=structureRecipe(raw);if(r&&photo){cleanPhotoRecipe(r);const candidates=raw.split(/\r?\n/).map(x=>x.trim()).filter(x=>x.length>=6&&x.length<=75&&/^[A-ZÄÖÜ]/.test(x)&&! /\d|Zutaten|Portionen|Einfach Kochen/i.test(x));const likely=candidates.find(x=>/\b[\p{L}-]*(?:suppe|salat|kuchen|auflauf|eintopf|pfanne|braten|pasta)\b/iu.test(x));r.name=r.name||likely||'';if(r.name)df.elements.name.value=r.name;}if(!r){df.elements.instructions.value=raw;status('Text erkannt. Abschnitte nicht sicher erkannt – bitte manuell zuordnen.')}else{for(const k of fields)if(r[k])df.elements[k].value=r[k];status(suspiciousIngredients(r.ingredients).length?'Unsichere Mengen erkannt (z. B. % statt Bruchzahl). Bitte mit dem Original vergleichen und korrigieren.':'Rezept zugeordnet. Bitte alle Angaben kontrollieren.')}saveDraft()}
+function inferPhotoRecipe(raw, scans=[]){
+ const texts=scans.length?scans:[raw];
+ const lines=texts.flatMap(t=>t.split(/\r?\n/).map(x=>x.trim()).filter(Boolean));
+ const portion=/\b(?:für\s+)?(\d+)\s*(?:personen|portionen)\b/i;
+ const amount=/^(?:\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?|[½¼¾])\s*(?:kg|g|ml|l|EL|TL|Bund|Dose|Packung|Prise|Stück)\b/i;
+ const step=/^\d{1,2}[.)]?\s+.*\b(?:kochen|garen|schneiden|waschen|geben|mischen|rühren|braten|schleudern|zupfen|reiben|erhitzen|servieren|vermengen)\b/i;
+ const meta=/^(?:zubereitungszeit|pro person|pro portion|nährwerte|passt gut dazu|\d+\s*kcal)/i;
+ const title=lines.find(x=>x.length<80&&/\b[\p{L}-]*(?:salat|suppe|auflauf|kuchen|eintopf|pfanne|braten)\b/iu.test(x)&&!/^\d|^für\b|[.!?]$/i.test(x)&&!step.test(x))||'';
+ let ingredients=[], instructions=[], mode='', ended=false;
+ for(const t of texts){mode='';ended=false;for(const x of t.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)){
+ if(x===title)continue;
+ if(/^(?:zutaten(?:liste)?|für\s+\d+\s*(?:personen|portionen))\s*[:：]?$/i.test(x)){mode='ingredients';ended=false;continue;}
+ if(meta.test(x)){mode='';ended=true;continue;}
+ if(/^(?:zubereitung(?!szeit)|anleitung|so einfach|so geht)/i.test(x)||step.test(x)){mode='instructions';ended=false;if(step.test(x))instructions.push(x);continue;}
+ if(ended)continue;
+ if(!mode&&amount.test(x))mode='ingredients';
+ if(mode==='ingredients'&&(/^(?:\d|[½¼¾]|salz\b|pfeffer\b)/i.test(x)||/^\(/.test(x)))ingredients.push(x);
+ else if(mode==='instructions')instructions.push(x);
+ }}
+ ingredients=[...new Set(ingredients)];instructions=[...new Set(instructions)];
+ if(ingredients.length<2||!instructions.length)return null;
+ return {name:title,servings:raw.match(portion)?.[1],ingredients:ingredients.join('\n'),instructions:instructions.join('\n')};
+}
+function applyImport(raw,photo=false){const r=structureRecipe(raw)||(photo?inferPhotoRecipe(raw,pages.map(p=>typeof p==='string'?p:p.text)):null);if(r&&photo){cleanPhotoRecipe(r);const candidates=raw.split(/\r?\n/).map(x=>x.trim()).filter(x=>x.length>=6&&x.length<=75&&/^[A-ZÄÖÜ]/.test(x)&&! /\d|Zutaten|Portionen|Einfach Kochen/i.test(x));const likely=candidates.find(x=>/\b[\p{L}-]*(?:suppe|salat|kuchen|auflauf|eintopf|pfanne|braten|pasta)\b/iu.test(x));r.name=r.name||likely||'';if(r.name)df.elements.name.value=r.name;}if(!r){df.elements.instructions.value=raw;status('Text erkannt. Abschnitte nicht sicher erkannt – bitte manuell zuordnen.')}else{for(const k of fields)if(r[k])df.elements[k].value=r[k];status(suspiciousIngredients(r.ingredients).length?'Unsichere Mengen erkannt (z. B. % statt Bruchzahl). Bitte mit dem Original vergleichen und korrigieren.':'Rezept zugeordnet. Bitte insbesondere Vollständigkeit, Reihenfolge und Mengen mit dem Original vergleichen.')}saveDraft()}
 $('pdfFile').onchange=async e=>{const file=e.target.files?.[0];if(!file||busy)return;busy=true;saveDraft();try{status('PDF wird gelesen …');const pdfjs=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs');pdfjs.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';const pdf=await pdfjs.getDocument({data:await file.arrayBuffer()}).promise;let raw='';pdfPhotoPages=[];for(let n=1;n<=pdf.numPages;n++){status('PDF-Seite '+n+' von '+pdf.numPages);const pg=await pdf.getPage(n),tc=await pg.getTextContent();raw+=tc.items.map(i=>i.str+(i.hasEOL?'\n':' ')).join('')+'\n';const vp=pg.getViewport({scale:1.6});const c=document.createElement('canvas');c.width=vp.width;c.height=vp.height;await pg.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;pdfPhotoPages.push(c.toDataURL('image/jpeg',.85))}if(!raw.trim())throw Error('Kein PDF-Text gefunden. Bitte als Fotos importieren.');applyImport(raw);renderPdfPhotos()}catch(e){status(e.message);fail(e)}finally{busy=false}};
 let pdfPhotoPages=[];const pdfPhotoPanel=document.createElement('div');$('pdfFile').parentElement.after(pdfPhotoPanel);function renderPdfPhotos(){pdfPhotoPanel.replaceChildren();pdfPhotoPages.forEach((url,i)=>{const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent='Gerichtefoto aus PDF-Seite '+(i+1);b.onclick=async()=>cropPhoto(await (await fetch(url)).blob());pdfPhotoPanel.append(b)})}
 const ocr=$('ocrFile');ocr.multiple=true;ocr.removeAttribute('capture');const panel=document.createElement('div');ocr.parentElement.after(panel);const cam=document.createElement('input');cam.type='file';cam.accept='image/*';cam.setAttribute('capture','environment');cam.style.display='none';panel.append(cam);const list=document.createElement('div');panel.append(list);function scanButton(t,fn){const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=t;b.onclick=fn;panel.append(b)}
